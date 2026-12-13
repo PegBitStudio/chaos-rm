@@ -9,6 +9,8 @@
 #include <sys/resmgr.h>
 #include <unistd.h>
 
+#include "chaos_proto.h"
+
 static volatile sig_atomic_t g_running = 1;
 static unsigned long g_seq = 0;
 
@@ -20,8 +22,9 @@ static void handle_sig(int sig) {
 static int sensor_io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb) {
     int status;
     int nonblock = 0;
-    char buf[128];
-    int len;
+    char payload[96];
+    char frame[128];
+    int plen, len;
     size_t nbytes;
 
     if ((status = iofunc_read_verify(ctp, msg, ocb, &nonblock)) != EOK) {
@@ -38,8 +41,15 @@ static int sensor_io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *o
     }
 
     g_seq++;
-    len = snprintf(buf, sizeof(buf), "sensor_rm seq=%lu temp=24.%02lu\n",
-                   g_seq, g_seq % 100);
+    /* Deterministic AMR obstacle distance oscillating safely between 180 and 300 cm */
+    int dist_cm = 180 + (int)((g_seq * 15) % 120);
+    plen = snprintf(payload, sizeof(payload), "seq=%lu;dist_cm=%d;", g_seq, dist_cm);
+    if (plen < 0 || (size_t)plen >= sizeof(payload)) {
+        return EIO;
+    }
+
+    uint8_t crc = amr_xor_crc(payload, (size_t)plen);
+    len = snprintf(frame, sizeof(frame), "%scrc=%02X\n", payload, crc);
     if (len < 0) {
         return EIO;
     }
@@ -47,7 +57,7 @@ static int sensor_io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *o
         len = (int)nbytes;
     }
 
-    MsgReply(ctp->rcvid, len, buf, (size_t)len);
+    MsgReply(ctp->rcvid, len, frame, (size_t)len);
     return _RESMGR_NOREPLY;
 }
 
@@ -79,14 +89,14 @@ int main(void) {
 
     iofunc_attr_init(&attr, S_IFCHR | 0666, 0, 0);
 
-    id = resmgr_attach(dpp, &resmgr_attr, "/dev/sensor", _FTYPE_ANY, 0,
+    id = resmgr_attach(dpp, &resmgr_attr, CHAOS_SENSOR_PATH, _FTYPE_ANY, 0,
                        &connect_funcs, &io_funcs, &attr);
     if (id == -1) {
-        perror("resmgr_attach(/dev/sensor)");
+        perror("resmgr_attach(" CHAOS_SENSOR_PATH ")");
         return EXIT_FAILURE;
     }
 
-    printf("[sensor_rm] registered /dev/sensor (id=%d)\n", id);
+    printf("[sensor_rm] registered %s (id=%d)\n", CHAOS_SENSOR_PATH, id);
     fflush(stdout);
 
     ctp = dispatch_context_alloc(dpp);
@@ -107,6 +117,6 @@ int main(void) {
     }
 
     resmgr_detach(dpp, id, _RESMGR_DETACH_ALL);
-    printf("[sensor_rm] detached /dev/sensor\n");
+    printf("[sensor_rm] detached %s\n", CHAOS_SENSOR_PATH);
     return EXIT_SUCCESS;
 }

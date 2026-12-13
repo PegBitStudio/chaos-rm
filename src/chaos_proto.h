@@ -1,10 +1,15 @@
 #ifndef CHAOS_PROTO_H
 #define CHAOS_PROTO_H
 
-#define CHAOS_SENSOR_PATH   "/dev/sensor"
-#define CHAOS_CTL_PATH      "/dev/chaos_ctl"
-#define CHAOS_MAX_DELAY_MS  2000
-#define CHAOS_DEFAULT_SHORT 8
+#include <stddef.h>
+#include <stdint.h>
+
+#define CHAOS_SENSOR_PATH     "/dev/range_sensor"
+#define CHAOS_CTL_PATH        "/dev/chaos_ctl"
+#define CHAOS_MAX_DELAY_MS    2000
+#define CHAOS_DEFAULT_SHORT   15
+#define AMR_DEADLINE_MS       80
+#define AMR_MAX_CONSEC_FAULTS 2
 
 typedef enum {
     CHAOS_MODE_PASS = 0,
@@ -23,5 +28,13 @@ typedef struct {
     unsigned long total_reads;
     unsigned long injected_faults;
 } chaos_state_t;
+
+static inline uint8_t amr_xor_crc(const char *data, size_t len) {
+    uint8_t crc = 0;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint8_t)data[i];
+    }
+    return crc;
+}
 
 #endif /* CHAOS_PROTO_H */

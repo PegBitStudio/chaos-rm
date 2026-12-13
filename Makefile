@@ -8,7 +8,7 @@ all: $(TARGETS)
 build:
 	mkdir -p build
 
-build/sensor_rm: src/sensor_rm.c | build
+build/sensor_rm: src/sensor_rm.c src/chaos_proto.h | build
 	$(CC) $(CFLAGS) -o $@ $<
 
 build/chaos_rm: src/chaos_rm.c src/chaos_proto.h | build
@@ -17,7 +17,7 @@ build/chaos_rm: src/chaos_rm.c src/chaos_proto.h | build
 build/chaosctl: src/chaosctl.c src/chaos_proto.h | build
 	$(CC) $(CFLAGS) -o $@ $<
 
-build/sensor_client: src/sensor_client.c | build
+build/sensor_client: src/sensor_client.c src/chaos_proto.h | build
 	$(CC) $(CFLAGS) -o $@ $<
 
 clean:

@@ -1,31 +1,42 @@
-# `chaos-rm` — QNX 8.0 Pathname-Interposition Fault-Injection Lab
+# `chaos-rm` — QNX 8.0 AMR Range-Sensor Reliability & Pathname-Interposition Lab
 
-**`chaos-rm`** is a deterministic fault-injection proxy for QNX OS 8.0 that demonstrates user-space pathname interposition (`_RESMGR_FLAG_BEFORE`) on `/dev/sensor` without modifying the client or underlying sensor driver.
+**`chaos-rm`** proves whether an Autonomous Mobile Robot (AMR) obstacle-range controller on **QNX OS 8.0** enforces its safety contract when `/dev/range_sensor` returns late, dropped, or truncated frames—without modifying the sensor driver or recompiling the target device path.
 
-> **Tutorial:** See [CODELAB.md](CODELAB.md) for a step-by-step walkthrough of how QNX pathname interposition works, why `_RESMGR_FLAG_BEFORE` does not auto-forward, and how to avoid pass-through deadlocks.
+> **Tutorial:** See [CODELAB.md](CODELAB.md) for the step-by-step walkthrough of `_RESMGR_FLAG_BEFORE` pathname interposition, avoiding pass-through deadlocks, and verifying the AMR safety contract.
 
 ---
 
-## Architecture & Scope
+## The Problem & Safety Contract
+
+When an AMR obstacle-range sensor (`seq=...;dist_cm=...;crc=XX\n`) stalls or drops bytes, a naive controller that blindly trusts `read()` will **parse a truncated frame as a bogus distance** or **drive on stale data**.
+
+`chaos-rm` tests 4 explicit contract rules on `/dev/range_sensor`:
+1. **Frame Integrity:** Require trailing `\n` and valid XOR CRC (`crc=XX`). Reject partial/corrupt frames.
+2. **Freshness Deadline (`<= 80 ms`):** Reject readings whose `read()` RTT exceeds `80 ms`.
+3. **Transient Error Recovery:** On a single `EAGAIN`, hold/retry without crashing.
+4. **Safe-Stop Latch (`>= 2` consecutive bad/late reads):** Transition immediately to `SAFE_STOP (v=0.0 m/s)` and recover cleanly once valid frames resume.
+
+---
+
+## Architecture
 
 ```text
-Normal:      [sensor_client] --------------------------------> [/dev/sensor (sensor_rm)]
-Interposed:  [sensor_client] ---> [/dev/sensor (chaos_rm)] --> [/dev/sensor (sensor_rm)]
+Normal:      [sensor_client] -------------------------------------> [/dev/range_sensor (sensor_rm)]
+Interposed:  [sensor_client] ---> [/dev/range_sensor (chaos_rm)] -> [/dev/range_sensor (sensor_rm)]
                                     ^  ^
                                     |  +-- /dev/chaos_ctl  <-- [chaosctl]
                                     +----- pre-opened base_fd (opened BEFORE attach)
 ```
 
 ### Key QNX 8.0 Mechanisms Used
-- `resmgr_attach()` with `_RESMGR_FLAG_BEFORE` to place `chaos_rm` ahead of `sensor_rm` in QNX's pathname resolution order for new `open("/dev/sensor", ...)` calls.
-- Pre-opening the underlying `/dev/sensor` (`base_fd`) **before** calling `resmgr_attach(..., _RESMGR_FLAG_BEFORE, ...)` so `chaos_rm` does not recurse onto itself.
-- Local `io_open` and `io_close_ocb` handling in `chaos_rm`, with `io_read` proxying through `base_fd` (explicitly **single-client** for v1, enforcing `EBUSY` on concurrent opens).
-- A secondary control Resource Manager endpoint (`/dev/chaos_ctl`) controlled via `chaosctl`.
-- `dispatch_create()`, `dispatch_block()`, `dispatch_handler()`, `iofunc_*`, `MsgReply()`, and `resmgr_detach()`.
+- `resmgr_attach()` with `_RESMGR_FLAG_BEFORE` to interpose ahead of `sensor_rm` for new `open("/dev/range_sensor", ...)` calls.
+- Pre-opening `/dev/range_sensor` (`base_fd`) **before** calling `resmgr_attach(..., _RESMGR_FLAG_BEFORE, ...)` so `chaos_rm` does not recurse onto itself.
+- Local `io_open` / `io_close_ocb` handling (single-client v1, enforcing `EBUSY` on concurrent opens), with `io_read` proxied over `base_fd`.
+- Secondary control Resource Manager endpoint (`/dev/chaos_ctl`) driven by `chaosctl`.
 
 ### Honest Scope Boundaries
-- Designed as a bounded, single-client fault-injection lab on `/dev/sensor` (not a universal multi-client transparent proxy for arbitrary system drivers).
-- Existing open file descriptors remain bound to whichever Resource Manager handled their `open()`; clients must open `/dev/sensor` after `chaos_rm` attaches and reopen `/dev/sensor` after `chaos_rm` detaches.
+- Tested prototype scoped to `/dev/range_sensor` and a single client (not a universal proxy for arbitrary system drivers).
+- Existing open file descriptors remain bound to their original Resource Manager; clients open `/dev/range_sensor` after `chaos_rm` attaches and reopen after `chaos_rm` detaches.
 
 ---
 
@@ -38,40 +49,23 @@ Interposed:  [sensor_client] ---> [/dev/sensor (chaos_rm)] --> [/dev/sensor (sen
 
 ---
 
-## Build & Run
+## Build, Demo & Audit
 
 ### 1. Cross-Compile
 ```bash
 source ~/qnx800/qnxsdp-env.sh
 make
 ```
-Outputs in `build/`:
-- `build/sensor_rm` — simulated `/dev/sensor` Resource Manager
-- `build/chaos_rm` — `_RESMGR_FLAG_BEFORE` fault-injection proxy + `/dev/chaos_ctl`
-- `build/chaosctl` — live fault-profile CLI
-- `build/sensor_client` — unmodified-path client logging RTT, short reads, and recovery
 
-### 2. Run the Guided Demo on QNX 8.0 QEMU
+### 2. Run the Before/After AMR Acceptance Demo on QNX 8.0 QEMU
 ```bash
-# Assuming QEMU is running with SSH forwarded to 127.0.0.1:2222
 bash scripts/run_demo.sh
 ```
+Compares `sensor_client --naive` (`FAIL`) vs `sensor_client --hardened` (`PASS`) under 200 ms stalls, `2x EAGAIN` drops, and 15-byte truncated reads, then prints the AMR Reliability Acceptance Report.
 
 ### 3. Run the Automated Audit Suite
 ```bash
 make audit
-```
-
----
-
-## `chaosctl` Commands
-
-```text
-chaosctl status
-chaosctl clear
-chaosctl delay <ms> [--every N] [--count C]          # Capped at 2000 ms
-chaosctl error <EIO|ETIMEDOUT|EAGAIN> [--every N] [--count C]
-chaosctl short <bytes> [--every N] [--count C]       # Partial read (0 < bytes < nbytes), not 0/EOF
 ```
 
 ---
