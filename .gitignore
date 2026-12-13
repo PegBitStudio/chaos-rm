@@ -1,0 +1,8 @@
+build/
+*.o
+*.log
+.DS_Store
+HACKATHON_BRIEF.md
+IDEA_SHORTLIST.md
+BUILD_GUIDE.md
+SUBMISSION_DRAFT.md
